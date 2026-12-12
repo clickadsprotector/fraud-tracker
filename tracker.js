@@ -1,8 +1,22 @@
 (function () {
   "use strict";
 
+  // v12.4 (2026-12-12): datacenter list rebuilt (hosting only, no Cloudflare);
+  // "no activity" signals alone no longer mark a visitor as a bot.
+  // v12.3 (2026-12-12): fixes lost rows on quick exit (pagehide) and trims
+  // the v12.2 datacenter additions. Storage keys and fingerprint unchanged.
+  // v12.2 (2026-12-12) = v12.1 guard fix + ADDITIONAL_DATACENTER_PREFIXES
+  // below (non-Google, precise provider ranges only — see note there).
+  // v12.1 GUARD FIX ONLY (2026-12-12) — no scoring, fingerprint,
+  // honeypot, conversion or datacenter-list change. Only the
+  // single-send guard is fixed, so one GCLID = one row, even on
+  // iOS BFCache restore or double script load. Early ms send and
+  // 20s send both still work; the second one is now suppressed.
+  if (window._ftTrackerLoaded) return;
+  window._ftTrackerLoaded = true;
+
   // ============================================================
-  //  TRACKER v12 — 2026-07-09
+  //  TRACKER v12.4 — 2026-12-12 (based on v12.1 guard fix + v12 2026-07-09)
   //  v12 CHANGE: trimmed DATACENTER_PREFIXES (see block below) —
   //  root-caused as part of the Jul 5-6 real-customer blocking
   //  incident. Full writeup: clickadsprotector/Fraud-Detection-Engine
@@ -88,37 +102,72 @@
                     "google-inspectiontool","bingbot","yandexbot"];
   if (LEGIT_BOTS.some(function (b) { return UA_LOWER.indexOf(b) !== -1; })) return;
 
-  // Broad single/double-octet catch-alls removed (v12, 2026-07-09):
-  // "3.","13.","15.","18.","34.","35.","44.","52.","54.","99.",
-  // "20.","40.","51.","104.","168." — these overlap huge legitimate
-  // ISP/mobile-carrier ranges (99.0.0.0/8 is mostly US residential
-  // cable, 104.0.0.0/8 has large AT&T mobile blocks, 20./40. aren't
-  // exclusively Azure). Only precise provider-specific ranges remain.
+  // ── Datacenter list (v12.4, rebuilt 2026-12-12) ──
+  // Built from public IP-ownership data: only hosting / cloud / VPN-server
+  // companies. Ranges shared with home or office ISPs were cut out.
+  // Cloudflare (104.16-28, 172.64-71) is NOT listed on purpose: real users
+  // on WARP / iCloud Private Relay arrive from it.
+  // Do not add back broad catch-alls ("3.", "34.", "52." etc.).
   var DATACENTER_PREFIXES = [
-    "51.68.","51.75.","51.77.","51.89.","54.36.","54.38.",
-    "91.121.","94.23.","95.211.","176.31.",
-    "104.131.","104.236.","107.170.","128.199.","134.209.","138.197.",
-    "138.68.","139.59.","142.93.","143.110.","159.65.","159.89.",
-    "165.22.","167.99.","178.128.","188.166.","206.189.","207.154.",
-    "45.32.","45.63.","45.76.","45.77.","66.42.","104.156.","108.61.",
-    "149.28.","155.138.","207.246.",
-    "45.33.","45.56.","45.79.","66.175.","96.126.","139.162.","172.104.","173.230.",
-    "5.9.","5.161.","23.88.","65.108.","78.46.","88.99.","95.216.",
-    "116.202.","116.203.","128.140.","135.181.","136.243.","138.201.",
-    "144.76.","148.251.","157.90.","159.69.","162.55.","167.235.",
-    "168.119.","176.9.","178.63.","188.34.","195.201.","213.239.",
-    "162.120.","162.253.",
-    "104.16.","104.17.","104.18.","104.19.","104.20.","104.21.","104.22.",
-    "104.24.","104.25.","104.26.","104.27.","104.28.",
-    "172.64.","172.65.","172.66.","172.67.","172.68.","172.69.","172.70.","172.71.",
-    "185.220.","199.249.","204.13.",
-    "95.211.","185.195.","194.163.","195.201.","207.180.","64.237.","192.3.",
-    "193.186.","193.187.","193.188."
+    "51.68.","51.75.","51.77.","51.89.","54.36.","54.38.","91.121.","94.23.",
+    "95.211.","176.31.","104.131.","104.236.","107.170.","128.199.","134.209.","138.197.",
+    "138.68.","139.59.","142.93.","159.65.","159.89.","165.22.","167.99.","178.128.",
+    "188.166.","206.189.","45.32.","45.76.","45.77.","108.61.","45.79.","139.162.",
+    "172.104.","5.9.","5.161.","65.108.","78.46.","88.99.","95.216.","116.202.",
+    "116.203.","135.181.","136.243.","138.201.","144.76.","148.251.","157.90.","159.69.",
+    "162.55.","167.235.","168.119.","176.9.","178.63.","195.201.","140.238.","129.146.",
+    "132.145.","138.1.","144.24.","150.136.","152.67.","47.75.","47.88.","47.89.",
+    "47.90.","47.91.","47.92.","47.93.","47.94.","47.95.","47.96.","47.97.",
+    "47.98.","47.99.","47.100.","47.101.","43.128.","43.129.","43.130.","43.131.",
+    "43.132.","43.133.","43.134.","43.135.","43.136.","43.137.","43.138.","43.139.",
+    "119.3.","121.36."
   ];
+
+  // Where a company owns only part of a block, list the exact range.
+  var DATACENTER_RANGES = [
+    "143.110.128.0/17","207.154.192.0/18","45.63.0.0/17","66.42.32.0/19",
+    "66.42.64.0/18","104.156.224.0/19","149.28.8.0/21","149.28.16.0/20",
+    "149.28.32.0/19","149.28.64.0/18","149.28.128.0/17","155.138.128.0/17",
+    "207.246.64.0/18","45.33.0.0/17","45.33.152.0/24","45.33.154.0/24",
+    "45.33.158.0/23","45.56.64.0/18","66.175.208.0/20","96.126.96.0/19",
+    "96.126.128.0/24","96.126.160.0/24","96.126.172.0/23","96.126.178.0/24",
+    "96.126.184.0/22","173.230.128.0/19","23.88.0.0/17","128.140.0.0/17",
+    "188.34.128.0/17","213.239.192.0/18","162.120.0.0/23","162.120.4.0/22",
+    "162.120.68.0/22","162.253.82.0/23","185.220.22.0/24","185.220.68.0/22",
+    "185.220.196.0/24","185.195.12.0/23","185.195.16.0/22","185.195.56.0/22",
+    "185.195.64.0/24","185.195.66.0/24","185.195.104.0/22","185.195.200.0/22",
+    "185.195.212.0/22","185.195.220.0/22","194.163.16.0/20","194.163.32.0/20",
+    "194.163.128.0/18","194.163.240.0/20","207.180.13.0/24","207.180.21.0/24",
+    "207.180.192.0/18","64.237.32.0/19","192.3.0.0/19","192.3.32.0/23",
+    "192.3.34.0/24","192.3.36.0/22","192.3.41.0/24","192.3.42.0/23",
+    "192.3.44.0/22","192.3.48.0/20","192.3.64.0/24","192.3.67.0/24",
+    "192.3.68.0/24","192.3.70.0/24","192.3.73.0/24","192.3.76.0/24",
+    "192.3.80.0/22","192.3.84.0/23","192.3.86.0/24","192.3.88.0/21",
+    "192.3.96.0/22","192.3.100.0/23","192.3.103.0/24","192.3.104.0/21",
+    "192.3.112.0/20","192.3.128.0/19","192.3.160.0/21","192.3.168.0/22",
+    "192.3.172.0/23","192.3.176.0/21","192.3.185.0/24","192.3.186.0/23",
+    "192.3.188.0/22","192.3.192.0/21","192.3.201.0/24","192.3.202.0/23",
+    "192.3.204.0/22","192.3.208.0/20","192.3.225.0/24","192.3.226.0/23",
+    "192.3.228.0/22","192.3.232.0/21","192.3.240.0/20","193.187.108.0/23",
+    "193.187.128.0/23","193.187.132.0/24","193.187.148.0/24","193.187.150.0/23",
+    "193.188.1.0/24","185.220.100.0/22"
+  ];
+
+  function ipToNumber(ip) {
+    var p = ip.split(".");
+    if (p.length !== 4) return NaN; // IPv6 is not matched
+    return (+p[0]) * 16777216 + (+p[1]) * 65536 + (+p[2]) * 256 + (+p[3]);
+  }
 
   function isDataCenterIP(ip) {
     if (!ip || ip === "Unknown") return false;
-    return DATACENTER_PREFIXES.some(function (p) { return ip.indexOf(p) === 0; });
+    if (DATACENTER_PREFIXES.some(function (p) { return ip.indexOf(p) === 0; })) return true;
+    var n = ipToNumber(ip);
+    return DATACENTER_RANGES.some(function (r) {
+      var parts = r.split("/");
+      var base = ipToNumber(parts[0]);
+      return n >= base && n < base + Math.pow(2, 32 - Number(parts[1]));
+    });
   }
 
   function isHardwareBot() {
@@ -379,12 +428,6 @@
     });
     document.querySelectorAll("form").forEach(function (form) {
       form.addEventListener("submit", function () {
-        // Jis form ka chhupa honeypot bhara hua hai wo lead nahi, bot hai.
-        // Usay conversions me likhne ka matlab: uska IP/device/gclid 15 din
-        // ke liye trusted, aur fraud_agent.py phir usay block hi nahi karega
-        // — yani bot khud ko block-proof bana leta. injectHoneypot() ki
-        // submit listener isse PEHLE register hoti hai (readyState ke dono
-        // raaston mein), is liye yahan value pehle se set ho chuki hoti hai.
         var hp = form.querySelector(".ftv11-hp");
         if (hp && hp.value !== "") return;
         sendConversion("form");
@@ -435,10 +478,15 @@
     if (isDataCenterIP(ipData.ip))                                                 s += 80;
     if (honeypotTriggered)                                                         s += 80;
     if (noLangs)                                                                   s += 20;
-    if (interactionCount === 0 && touchMoveCount === 0 && timeOnPage > 4)         s += 30;
+    // v12.4: these three all mean "did nothing yet", so together they are
+    // capped at 40 (below the bot line of 50). Someone who only reads is not
+    // a bot; with any other signal they still cross 50.
+    var idle = 0;
+    if (interactionCount === 0 && touchMoveCount === 0 && timeOnPage > 4)         idle += 30;
+    if (scrollDepth === 0 && timeOnPage > 8)                                      idle += 20;
+    if (!touchDetected && !keyDetected && interactionCount < 2 && timeOnPage > 6) idle += 15;
+    s += Math.min(idle, 40);
     if (firstNonScrollMs !== null && firstNonScrollMs < 250)                      s += 30;
-    if (scrollDepth === 0 && timeOnPage > 8)                                      s += 20;
-    if (!touchDetected && !keyDetected && interactionCount < 2 && timeOnPage > 6) s += 15;
 
     if (mousePoints > 5 && getMouseEntropy() < 0.1)                               s += 25;
     if (hasRobotClickTimings())                                                    s += 20;
@@ -449,6 +497,7 @@
   // ── Main send ──
   var dataSent  = false;
   var finalUrl  = "";
+  var sendTimer = null; // v12.1: so pageshow can cancel the 20s timer
 
   function sendData() {
     if (dataSent || sessionStorage.getItem(SESSION_KEY)) return;
@@ -482,44 +531,24 @@
   }
 
   // ── iOS BFCache-safe pagehide ──
-  window.addEventListener("pagehide", function (e) {
-    if (!dataSent && ipReady) {
-      var timeOnPage = getActiveTime();
-      var finalScore = calculateScore(timeOnPage);
-      var finalIsBot = finalScore >= 50 ? "True" : "False";
-      finalUrl = EDGE_URL + "?" + new URLSearchParams(withAd({
-        key:          CLIENT_TOKEN,
-        ip:           ipData.ip,
-        gclid:        gclid,
-        website:      WEBSITE_NAME,
-        device_id:    deviceId,
-        is_bot:       finalIsBot,
-        time_on_page: String(timeOnPage),
-        score:        String(finalScore),
-        interactions: String(interactionCount),
-        scroll_depth: String(scrollDepth),
-        is_vpn:       ipData.vpn,
-        country:      ipData.country,
-        ua:           UA.substring(0, 200)
-      })).toString();
+  // v12.3: v12.1/v12.2 marked the GCLID as sent here and then called
+  // sendData(), which returned early - so quick exits were never logged.
+  // sendData() uses sendBeacon (works on unload and BFCache) and has its
+  // own single-send guard, so nothing else is needed.
+  window.addEventListener("pagehide", function () { sendData(); });
+
+  // v12.1: BFCache restore — if this GCLID was already sent,
+  // cancel the 20s timer, send nothing again.
+  window.addEventListener("pageshow", function (e) {
+    if (e.persisted && (dataSent || sessionStorage.getItem(SESSION_KEY))) {
+      try { clearTimeout(sendTimer); } catch (ex) {}
     }
-    if (e.persisted) {
-      try {
-        var xhr = new XMLHttpRequest();
-        xhr.open("GET", finalUrl, false);
-        xhr.send();
-      } catch (ex) {
-        new Image().src = finalUrl;
-      }
-    } else {
-      sendData();
-    }
-  }, { once: true });
+  });
 
   window.addEventListener("visibilitychange", function () {
     if (document.visibilityState === "hidden") sendData();
   });
 
-  setTimeout(sendData, 20000);
+  sendTimer = setTimeout(sendData, 20000);
 
 })();
