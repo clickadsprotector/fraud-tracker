@@ -1,30 +1,30 @@
+/* v12.5 */
 (function () {
   "use strict";
 
-  // v12.4 (2026-12-12): datacenter list rebuilt (hosting only, no Cloudflare);
-  // "no activity" signals alone no longer mark a visitor as a bot.
-  // v12.3 (2026-12-12): fixes lost rows on quick exit (pagehide) and trims
-  // the v12.2 datacenter additions. Storage keys and fingerprint unchanged.
-  // v12.2 (2026-12-12) = v12.1 guard fix + ADDITIONAL_DATACENTER_PREFIXES
-  // below (non-Google, precise provider ranges only — see note there).
-  // v12.1 GUARD FIX ONLY (2026-12-12) — no scoring, fingerprint,
-  // honeypot, conversion or datacenter-list change. Only the
-  // single-send guard is fixed, so one GCLID = one row, even on
-  // iOS BFCache restore or double script load. Early ms send and
-  // 20s send both still work; the second one is now suppressed.
   if (window._ftTrackerLoaded) return;
   window._ftTrackerLoaded = true;
 
-  // ============================================================
-  //  TRACKER v12.4 — 2026-12-12 (based on v12.1 guard fix + v12 2026-07-09)
-  //  v12 CHANGE: trimmed DATACENTER_PREFIXES (see block below) —
-  //  root-caused as part of the Jul 5-6 real-customer blocking
-  //  incident. Full writeup: clickadsprotector/Fraud-Detection-Engine
-  //  fraud_agent.py header comment (V20.4).
-  //  v11 (Jul 5-6): added EDGE_IP (_ftIP/_ftCountry from Cloudflare
-  //  middleware CF-Connecting-IP), conversion tracking (phone/
-  //  whatsapp/form), active-time + entropy scoring.
-  // ============================================================
+  function safeStore(name) {
+    var mem = {};
+    function real() { try { return window[name] || null; } catch (e) { return null; } }
+    return {
+      getItem: function (k) {
+        try { var st = real(); if (st) return st.getItem(k); } catch (e) {}
+        return mem.hasOwnProperty(k) ? mem[k] : null;
+      },
+      setItem: function (k, v) {
+        mem[k] = String(v);
+        try { var st = real(); if (st) st.setItem(k, v); } catch (e) {}
+      },
+      removeItem: function (k) {
+        delete mem[k];
+        try { var st = real(); if (st) st.removeItem(k); } catch (e) {}
+      }
+    };
+  }
+  var sStore = safeStore("sessionStorage");
+  var lStore = safeStore("localStorage");
 
   var EDGE_URL = "https://dcqppxhrahpwqtobgsfo.supabase.co/functions/v1/fraud-ingest";
   var CONV_URL = "https://dcqppxhrahpwqtobgsfo.supabase.co/functions/v1/conversion-ingest";
@@ -68,18 +68,24 @@
   var rawWbraid = urlParams.get("wbraid") || urlParams.get("gbraid");
   var gclid     = rawGclid || rawWbraid;
 
+  if (!gclid) {
+    try {
+      rawGclid = sStore.getItem("ftv11_last_gclid");
+      rawWbraid = rawGclid ? null : sStore.getItem("ftv11_last_wbraid");
+      gclid = rawGclid || rawWbraid;
+    } catch (e) {}
+  }
   if (!gclid) return;
   if (rawGclid && (rawGclid.length < 20 || rawGclid.toLowerCase().startsWith("gtm_"))) return;
   if (!rawGclid && rawWbraid && rawWbraid.length < 10) return;
   if (/test|fake|demo/i.test(gclid) || document.cookie.indexOf("__TAG_ASSISTANT") !== -1) return;
 
   var SESSION_KEY = "ftv11_" + gclid;
+  try {
+    sStore.removeItem(rawGclid ? "ftv11_last_wbraid" : "ftv11_last_gclid");
+    sStore.setItem(rawGclid ? "ftv11_last_gclid" : "ftv11_last_wbraid", gclid);
+  } catch (e) {}
 
-  // Ad context from the keyword tool's final URL suffix. `loc` is Google's
-  // PHYSICAL location of the clicker (criterion id), set by Google, not by the
-  // browser - so comparing it with the IP country is one of the cleanest fraud
-  // signals there is: a click Google places in Dubai whose IP sits in another
-  // country is a VPN, a proxy or a click farm.
   var AD_CTX = {
     cid:  (urlParams.get("cid")  || "").slice(0, 32),
     agid: (urlParams.get("agid") || "").slice(0, 32),
@@ -93,7 +99,9 @@
     for (var k in AD_CTX) { if (AD_CTX[k]) o[k] = AD_CTX[k]; }
     return o;
   }
-  if (sessionStorage.getItem(SESSION_KEY)) return;
+
+  var ALREADY_SENT = !!sStore.getItem(SESSION_KEY);
+  var WEAK_KEY = "ftv11_weak_" + gclid;
 
   var UA       = navigator.userAgent;
   var UA_LOWER = UA.toLowerCase();
@@ -102,12 +110,6 @@
                     "google-inspectiontool","bingbot","yandexbot"];
   if (LEGIT_BOTS.some(function (b) { return UA_LOWER.indexOf(b) !== -1; })) return;
 
-  // ── Datacenter list (v12.4, rebuilt 2026-12-12) ──
-  // Built from public IP-ownership data: only hosting / cloud / VPN-server
-  // companies. Ranges shared with home or office ISPs were cut out.
-  // Cloudflare (104.16-28, 172.64-71) is NOT listed on purpose: real users
-  // on WARP / iCloud Private Relay arrive from it.
-  // Do not add back broad catch-alls ("3.", "34.", "52." etc.).
   var DATACENTER_PREFIXES = [
     "51.68.","51.75.","51.77.","51.89.","54.36.","54.38.","91.121.","94.23.",
     "95.211.","176.31.","104.131.","104.236.","107.170.","128.199.","134.209.","138.197.",
@@ -123,7 +125,6 @@
     "119.3.","121.36."
   ];
 
-  // Where a company owns only part of a block, list the exact range.
   var DATACENTER_RANGES = [
     "143.110.128.0/17","207.154.192.0/18","45.63.0.0/17","66.42.32.0/19",
     "66.42.64.0/18","104.156.224.0/19","149.28.8.0/21","149.28.16.0/20",
@@ -155,7 +156,7 @@
 
   function ipToNumber(ip) {
     var p = ip.split(".");
-    if (p.length !== 4) return NaN; // IPv6 is not matched
+    if (p.length !== 4) return NaN;
     return (+p[0]) * 16777216 + (+p[1]) * 65536 + (+p[2]) * 256 + (+p[3]);
   }
 
@@ -180,6 +181,7 @@
 
   var noLangs = !navigator.languages || navigator.languages.length === 0;
 
+  if (isHardwareBot() && ALREADY_SENT) return;
   if (isHardwareBot()) {
     var ghostPayload = {
       key:          CLIENT_TOKEN,
@@ -199,11 +201,10 @@
     var ghostUrl = EDGE_URL + "?" + new URLSearchParams(withAd(ghostPayload)).toString();
     if (navigator.sendBeacon) navigator.sendBeacon(ghostUrl);
     else new Image().src = ghostUrl;
-    sessionStorage.setItem(SESSION_KEY, "1");
+    sStore.setItem(SESSION_KEY, "1");
     return;
   }
 
-  // ── Active time tracking (tab background time exclude) ──
   var activeTime   = 0;
   var lastVisible  = performance.now();
   var initTime     = performance.now();
@@ -223,7 +224,6 @@
     return Math.round(current / 1000);
   }
 
-  // ── Interaction tracking ──
   var interactionCount      = 0;
   var scrollDepth           = 0;
   var touchMoveCount        = 0;
@@ -242,7 +242,9 @@
     interactionCount++;
     var now = performance.now();
     if (firstInteractMs === null) firstInteractMs = now - initTime;
-    if (type !== "scroll" && firstNonScrollMs === null) firstNonScrollMs = now - initTime;
+
+    if ((type === "click" || type === "key" || type === "touch") && firstNonScrollMs === null)
+      firstNonScrollMs = now - initTime;
     if (type === "touch" || type === "touchmove") touchDetected = true;
     if (type === "key") keyDetected = true;
   }
@@ -290,7 +292,6 @@
     recordInteraction("touchmove");
   }, { passive: true });
 
-  // ── Mouse entropy (bots move in straight lines) ──
   function getMouseEntropy() {
     if (mouseMovements.length < 6) return 1;
     var angles = [];
@@ -307,7 +308,6 @@
     return angles.reduce(function (s, a) { return s + a; }, 0) / angles.length;
   }
 
-  // ── Click timing (bots click on round milliseconds) ──
   function hasRobotClickTimings() {
     if (clickTimings.length < 3) return false;
     var roundCount = clickTimings.filter(function (t) {
@@ -316,7 +316,6 @@
     return (roundCount / clickTimings.length) > 0.7;
   }
 
-  // ── Improved fingerprint (stable across sessions) ──
   function buildFingerprint() {
     var cv  = document.createElement("canvas");
     var ctx = cv.getContext("2d");
@@ -352,13 +351,12 @@
   }
 
   var deviceId = null;
-  try { deviceId = localStorage.getItem("ftv11_device"); } catch (e) {}
+  try { deviceId = lStore.getItem("ftv11_device"); } catch (e) {}
   if (!deviceId) {
     deviceId = buildFingerprint();
-    try { localStorage.setItem("ftv11_device", deviceId); } catch (e) {}
+    try { lStore.setItem("ftv11_device", deviceId); } catch (e) {}
   }
 
-  // ── Honeypot injection ──
   function injectHoneypot() {
     document.querySelectorAll("form").forEach(function (form) {
       if (form.querySelector(".ftv11-hp")) return;
@@ -382,7 +380,6 @@
     injectHoneypot();
   }
 
-  // ── IP + conversion state ──
   var ipData      = { ip: "Unknown", vpn: "0", country: "" };
   var ipReady     = false;
   var convSent    = {};
@@ -395,9 +392,13 @@
   }
 
   function _doSendConversion(type) {
-    if (convSent[type]) return;
+    var CONV_KEY = "ftv11_conv_" + type + "_" + gclid;
+    if (convSent[type] || sStore.getItem(CONV_KEY)) return;
     if (interactionCount < 1 && scrollDepth === 0 && !touchDetected) return;
     convSent[type] = true;
+    try { sStore.setItem(CONV_KEY, "1"); } catch (e) {}
+
+    sendData();
     var url = CONV_URL + "?" + new URLSearchParams({
       key:       CLIENT_TOKEN,
       gclid:     gclid,
@@ -419,29 +420,25 @@
     }
   }
 
-  function bindConversions() {
-    document.querySelectorAll('a[href^="tel:"]').forEach(function (el) {
-      el.addEventListener("click", function () { sendConversion("phone"); });
-    });
-    document.querySelectorAll('a[href*="wa.me"], a[href*="whatsapp"]').forEach(function (el) {
-      el.addEventListener("click", function () { sendConversion("whatsapp"); });
-    });
-    document.querySelectorAll("form").forEach(function (form) {
-      form.addEventListener("submit", function () {
-        var hp = form.querySelector(".ftv11-hp");
-        if (hp && hp.value !== "") return;
-        sendConversion("form");
-      });
-    });
+  function closestLink(node) {
+    while (node && node !== document) {
+      if (node.tagName && node.tagName.toLowerCase() === "a") return node;
+      node = node.parentNode;
+    }
+    return null;
   }
+  document.addEventListener("click", function (e) {
+    var a = closestLink(e.target);
+    var href = a ? (a.getAttribute("href") || "").toLowerCase() : "";
+    if (href.indexOf("tel:") === 0) sendConversion("phone");
+    else if (href.indexOf("wa.me") !== -1 || href.indexOf("whatsapp") !== -1) sendConversion("whatsapp");
+  }, true);
+  document.addEventListener("submit", function (e) {
+    var hp = e.target && e.target.querySelector ? e.target.querySelector(".ftv11-hp") : null;
+    if (hp && hp.value !== "") return;
+    sendConversion("form");
+  }, true);
 
-  if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", bindConversions);
-  } else {
-    bindConversions();
-  }
-
-  // ── IP fetch ──
   function fetchIP() {
     if (EDGE_IP) {
       ipData.ip      = EDGE_IP;
@@ -451,7 +448,11 @@
       if (isDataCenterIP(ipData.ip)) sendData();
       return;
     }
-    fetch("https://cloudflare.com/cdn-cgi/trace", { signal: AbortSignal.timeout(3000) })
+
+    var opts = {};
+    try { if (window.AbortSignal && AbortSignal.timeout) opts.signal = AbortSignal.timeout(3000); } catch (e) {}
+    setTimeout(function () { ipReady = true; flushPendingConversions(); }, 4000);
+    fetch("https://cloudflare.com/cdn-cgi/trace", opts)
       .then(function (r) { return r.text(); })
       .then(function (txt) {
         var obj = {};
@@ -462,7 +463,7 @@
         if (obj.ip) { ipData.ip = obj.ip; ipData.country = obj.loc || ""; }
       })
       .catch(function () {})
-      .finally(function () {
+      .then(function () {
         ipReady = true;
         flushPendingConversions();
         if (isDataCenterIP(ipData.ip)) sendData();
@@ -470,7 +471,6 @@
   }
   fetchIP();
 
-  // ── Score calculation ──
   function calculateScore(timeOnPage) {
     var s = 0;
 
@@ -478,9 +478,7 @@
     if (isDataCenterIP(ipData.ip))                                                 s += 80;
     if (honeypotTriggered)                                                         s += 80;
     if (noLangs)                                                                   s += 20;
-    // v12.4: these three all mean "did nothing yet", so together they are
-    // capped at 40 (below the bot line of 50). Someone who only reads is not
-    // a bot; with any other signal they still cross 50.
+
     var idle = 0;
     if (interactionCount === 0 && touchMoveCount === 0 && timeOnPage > 4)         idle += 30;
     if (scrollDepth === 0 && timeOnPage > 8)                                      idle += 20;
@@ -494,18 +492,27 @@
     return Math.min(s, 100);
   }
 
-  // ── Main send ──
   var dataSent  = false;
   var finalUrl  = "";
-  var sendTimer = null; // v12.1: so pageshow can cancel the 20s timer
+  var sendTimer = null;
 
   function sendData() {
-    if (dataSent || sessionStorage.getItem(SESSION_KEY)) return;
+    if (dataSent || sStore.getItem(SESSION_KEY)) return;
     if (!ipReady) { setTimeout(sendData, 1000); return; }
 
     dataSent = true;
-    sessionStorage.setItem(SESSION_KEY, "1");
+    sStore.setItem(SESSION_KEY, "1");
+    if (interactionCount === 0 && scrollDepth === 0) sStore.setItem(WEAK_KEY, "1");
+    sendRow();
+  }
 
+  function sendUpdate() {
+    if (!ipReady || interactionCount < 5 || !sStore.getItem(WEAK_KEY)) return;
+    sStore.removeItem(WEAK_KEY);
+    sendRow();
+  }
+
+  function sendRow() {
     var timeOnPage = getActiveTime();
     var finalScore = calculateScore(timeOnPage);
     var finalIsBot = finalScore >= 50 ? "True" : "False";
@@ -530,25 +537,23 @@
     else new Image().src = finalUrl;
   }
 
-  // ── iOS BFCache-safe pagehide ──
-  // v12.3: v12.1/v12.2 marked the GCLID as sent here and then called
-  // sendData(), which returned early - so quick exits were never logged.
-  // sendData() uses sendBeacon (works on unload and BFCache) and has its
-  // own single-send guard, so nothing else is needed.
-  window.addEventListener("pagehide", function () { sendData(); });
+  window.addEventListener("pagehide", function () { sendData(); sendUpdate(); });
 
-  // v12.1: BFCache restore — if this GCLID was already sent,
-  // cancel the 20s timer, send nothing again.
   window.addEventListener("pageshow", function (e) {
-    if (e.persisted && (dataSent || sessionStorage.getItem(SESSION_KEY))) {
+    if (e.persisted && (dataSent || sStore.getItem(SESSION_KEY))) {
       try { clearTimeout(sendTimer); } catch (ex) {}
     }
   });
 
   window.addEventListener("visibilitychange", function () {
-    if (document.visibilityState === "hidden") sendData();
+    if (document.visibilityState === "hidden") { sendData(); sendUpdate(); }
+    else if (!sendTimer) startTimer();
   });
 
-  sendTimer = setTimeout(sendData, 20000);
+  function startTimer() {
+    sendTimer = setTimeout(sendData, 20000);
+    setTimeout(sendUpdate, 45000);
+  }
+  if (document.visibilityState !== "hidden") startTimer();
 
 })();
