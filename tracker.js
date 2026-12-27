@@ -1,4 +1,4 @@
-/* v12.5 */
+/* v12.6 */
 (function () {
   "use strict";
 
@@ -204,6 +204,27 @@
     sStore.setItem(SESSION_KEY, "1");
     return;
   }
+
+  function sendHello() {
+    try {
+      var k = "ftv11_hello_" + gclid;
+      if (ALREADY_SENT || !EDGE_IP || !(urlParams.get("gclid") || rawWbraid) || sStore.getItem(k)) return;
+      sStore.setItem(k, "1");
+      var u = EDGE_URL + "?" + new URLSearchParams(withAd({
+        src: "hello", key: CLIENT_TOKEN, website: WEBSITE_NAME, hg: gclid,
+        ip: EDGE_IP, country: EDGE_COUNTRY, ua: UA.substring(0, 200)
+      })).toString();
+      if (navigator.sendBeacon) navigator.sendBeacon(u);
+      else new Image().src = u;
+    } catch (e) {}
+  }
+  function helloWhenSeen() {
+    if (document.visibilityState !== "visible") return;
+    document.removeEventListener("visibilitychange", helloWhenSeen);
+    sendHello();
+  }
+  document.addEventListener("visibilitychange", helloWhenSeen);
+  helloWhenSeen();
 
   var activeTime   = 0;
   var lastVisible  = performance.now();
