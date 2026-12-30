@@ -1,4 +1,4 @@
-/* v12.6 */
+/* v12.8 */
 (function () {
   "use strict";
 
@@ -378,6 +378,68 @@
     try { lStore.setItem("ftv11_device", deviceId); } catch (e) {}
   }
 
+  // Browser memory: how many different ad clicks this browser made in 30 days,
+  // how many of them were empty, and whether it ever contacted the business.
+  // A changed IP does not reset it; another phone or a cleared browser does.
+  var VIS_KEY = "ftv11_vis", VIS_MS = 30 * 86400000;
+  var vis = { c: 0, v: [] };
+  function visLoad() {
+    try {
+      var o = JSON.parse(lStore.getItem(VIS_KEY) || "{}"), cut = Date.now() - VIS_MS;
+      vis.c = o.c > cut ? o.c : 0;
+      vis.v = (Array.isArray(o.v) ? o.v : []).filter(function (x) { return x && x.t > cut; }).slice(-20);
+    } catch (e) {}
+  }
+  function visSave() { try { lStore.setItem(VIS_KEY, JSON.stringify(vis)); } catch (e) {} }
+  function visNow() {
+    var id = gclid.slice(-16);
+    for (var i = 0; i < vis.v.length; i++) if (vis.v[i].g === id) return vis.v[i];
+    var row = { g: id, t: Date.now(), e: 0 };
+    vis.v.push(row);
+    return row;
+  }
+  function visEmpties() { return vis.v.filter(function (x) { return x.e; }).length; }
+  function visRepeat() { return !vis.c && (visEmpties() >= 2 || vis.v.length >= 3); }
+
+  // Tells THIS site's own Google Ads tag, so the account can build the list
+  // "Repeat clicks, no contact" and exclude it. Uses only what happened on
+  // this site. No Google tag on the page = nothing happens.
+  function tellGoogle() {
+    try {
+      if (!visRepeat() || typeof window.gtag !== "function") return;
+      if (sStore.getItem("ftv11_rep_" + gclid)) return;
+      var ids = {};
+      Object.keys(window.google_tag_manager || {}).forEach(function (k) {
+        if (/^AW-\d+$/.test(k)) ids[k] = 1;
+      });
+      (window.dataLayer || []).forEach(function (a) {
+        if (a && a[0] === "config" && /^AW-\d+$/.test(a[1])) ids[a[1]] = 1;
+      });
+      ids = Object.keys(ids);
+      if (!ids.length) return;
+      sStore.setItem("ftv11_rep_" + gclid, "1");
+      window.gtag("event", "cap_repeat_no_contact", {
+        send_to: ids, cap_list: "repeat_no_contact", transport_type: "beacon"
+      });
+    } catch (e) {}
+  }
+  function visMark() {
+    visLoad();
+    var row = visNow();
+    // Once real, always real: the counters start again on every page, and a
+    // customer who read page 1 and left page 2 at once is not an empty visit.
+    if (interactionCount > 0 || scrollDepth > 0 || getActiveTime() >= 10) row.r = 1;
+    row.e = row.r ? 0 : 1;
+    visSave();
+  }
+  function visContact() { visLoad(); visNow(); vis.c = Date.now(); visSave(); }
+
+  visLoad();
+  var visBefore = visRepeat();
+  // A page Chrome only prepared in the background is not a visit yet.
+  if (!document.prerendering) { visNow(); visSave(); }
+  if (visBefore) setTimeout(tellGoogle, 1500);
+
   function injectHoneypot() {
     document.querySelectorAll("form").forEach(function (form) {
       if (form.querySelector(".ftv11-hp")) return;
@@ -418,6 +480,7 @@
     if (interactionCount < 1 && scrollDepth === 0 && !touchDetected) return;
     convSent[type] = true;
     try { sStore.setItem(CONV_KEY, "1"); } catch (e) {}
+    visContact();
 
     sendData();
     var url = CONV_URL + "?" + new URLSearchParams({
@@ -537,8 +600,11 @@
     var timeOnPage = getActiveTime();
     var finalScore = calculateScore(timeOnPage);
     var finalIsBot = finalScore >= 50 ? "True" : "False";
+    visMark();
 
     finalUrl = EDGE_URL + "?" + new URLSearchParams(withAd({
+      vn:           vis.c ? "0" : String(vis.v.length),
+      ve:           vis.c ? "0" : String(visEmpties()),
       key:          CLIENT_TOKEN,
       ip:           ipData.ip,
       gclid:        gclid,
@@ -558,7 +624,7 @@
     else new Image().src = finalUrl;
   }
 
-  window.addEventListener("pagehide", function () { sendData(); sendUpdate(); });
+  window.addEventListener("pagehide", function () { sendData(); sendUpdate(); visMark(); tellGoogle(); });
 
   window.addEventListener("pageshow", function (e) {
     if (e.persisted && (dataSent || sStore.getItem(SESSION_KEY))) {
@@ -567,7 +633,7 @@
   });
 
   window.addEventListener("visibilitychange", function () {
-    if (document.visibilityState === "hidden") { sendData(); sendUpdate(); }
+    if (document.visibilityState === "hidden") { sendData(); sendUpdate(); visMark(); tellGoogle(); }
     else if (!sendTimer) startTimer();
   });
 
